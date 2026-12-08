@@ -1,0 +1,47 @@
+# b3-1 troubleshooting  2026-12-08 09:27:31 UTC
+
+## 0. 정상 상태 확인
+[2026-12-08 09:27:31] GET http://13.209.14.176/health -> 200
+
+## 1. 증상 재현: 보안 그룹의 80 인바운드 규칙이 빠진 상황
+$ aws ec2 revoke-security-group-ingress --group-id sg-0fd75e71a7f0e32fd --protocol tcp --port 80 --cidr 0.0.0.0/0
+True
+SYMPTOM:
+[2026-12-08 09:27:45] GET http://13.209.14.176/health -> 000 (응답 없음: 8초 timeout)
+
+## 2. 가설 ① 인스턴스 또는 웹 서버 이상 — 검증
+$ aws ec2 describe-instance-status --instance-ids i-0465b717dfc28e99b
+running	ok	ok
+$ aws ec2 get-console-output --instance-id i-0465b717dfc28e99b --latest | nginx 설치 흔적
+[   45.695505] cloud-init[1174]: Executing: /lib/systemd/systemd-sysv-install enable nginx
+[   46.378345] cloud-init[1174]: + systemctl restart nginx
+[   46.537663] cloud-init[1174]: Cloud-init v. 26.1-0ubuntu1~22.04.1 finished at Tue, 08 Dec 2026 09:22:46 +0000. Datasource DataSourceEc2Local.  Up 46.53 seconds
+HYPOTHESIS1: 인스턴스 running, 상태 검사 ok -> 서버 자체 이상은 아니다
+
+## 3. 가설 ② 라우팅 누락 — 검증
+$ aws ec2 describe-route-tables --route-table-ids rtb-0371e6e71945156c5
+10.0.0.0/16	local	active
+0.0.0.0/0	igw-096753e86a4e8b31c	active
+HYPOTHESIS2: 0.0.0.0/0 -> igw-096753e86a4e8b31c active -> 라우팅은 정상
+
+## 4. 가설 ③ 보안 그룹 인바운드 누락 — 검증
+$ aws ec2 describe-security-group-rules --filters Name=group-id,Values=sg-0fd75e71a7f0e32fd
+tcp	22	22	14.32.11.135/32
+HYPOTHESIS3: 인바운드에 22/tcp(14.32.11.135/32)만 있고 80/tcp 가 없다 -> 원인 확정
+
+## 5. 조치: 80/tcp 를 0.0.0.0/0 에서 허용
+$ aws ec2 authorize-security-group-ingress --group-id sg-0fd75e71a7f0e32fd --ip-permissions IpProtocol=tcp,FromPort=80,ToPort=80,IpRanges=[{CidrIp=0.0.0.0/0}]
+True
+
+## 6. 결과
+RESULT:
+[2026-12-08 09:27:54] GET http://13.209.14.176/health -> 200
+$ curl -si http://13.209.14.176/health
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Date: Tue, 08 Dec 2026 09:27:54 GMT
+Content-Type: text/plain
+Content-Length: 3
+Connection: keep-alive
+
+OK

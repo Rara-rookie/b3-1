@@ -1,0 +1,65 @@
+# b3-1 verify  2026-12-08 18:24:42 KST  from 14.32.11.135
+
+## (B) 외부에서 GET /health
+
+$ curl -si http://13.209.14.176/health
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Date: Tue, 08 Dec 2026 09:24:43 GMT
+Content-Type: text/plain
+Content-Length: 3
+Connection: keep-alive
+
+OK
+
+## (A) 외부에서 GET /
+
+$ curl -si http://13.209.14.176/
+HTTP/1.1 200 OK
+Server: nginx/1.18.0 (Ubuntu)
+Date: Tue, 08 Dec 2026 09:24:43 GMT
+Content-Type: text/html
+Content-Length: 306
+Last-Modified: Tue, 08 Dec 2026 09:22:45 GMT
+Connection: keep-alive
+ETag: "6b17cc65-132"
+Accept-Ranges: bytes
+
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>b3-1 Hello Cloud</title></head>
+<body style="font-family:sans-serif;margin:3rem">
+  <h1>Hello Cloud</h1>
+  <p>b3-1 · VPC(10.0.0.0/16) → Public Subnet(10.0.1.0/24) → EC2(Nginx)</p>
+
+## SSH(22) 접속과 인스턴스 내부 확인
+
+$ ssh ubuntu@13.209.14.176 '...'
+Warning: Permanently added '13.209.14.176' (ED25519) to the list of known hosts.
++ hostname
+ip-10-0-1-66
++ ip -4 addr show scope global
++ grep inet
+    inet 10.0.1.66/24 metric 100 brd 10.0.1.255 scope global dynamic ens5
++ systemctl is-active nginx
+active
++ curl -s -o /dev/null -w 'local  GET / -> %{http_code}\n' http://localhost/
+local  GET / -> 200
++ curl -s -w '\nlocal  GET /health -> %{http_code}\n' http://localhost/health
+OK
+
+local  GET /health -> 200
++ curl -s -o /dev/null -m 10 -w 'outbound https://aws.amazon.com -> %{http_code}\n' https://aws.amazon.com
+outbound https://aws.amazon.com -> 200
++ ip route
++ head -3
+default via 10.0.1.1 dev ens5 proto dhcp src 10.0.1.66 metric 100 
+10.0.0.2 via 10.0.1.1 dev ens5 proto dhcp src 10.0.1.66 metric 100 
+10.0.1.0/24 dev ens5 proto kernel scope link src 10.0.1.66 metric 100 
++ df -h /
++ tail -1
+/dev/root       7.6G  2.0G  5.6G  27% /
+
+## SG 규칙 확인: 허용되지 않은 포트(8080)는 응답이 없어야 한다
+
+$ curl -s -m 5 http://13.209.14.176:8080/
+timeout/refused -> 차단됨

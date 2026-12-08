@@ -9,9 +9,33 @@ AWS CLI 스크립트로 만들고, 외부 접속을 검증한 뒤 트러블슈�
 ## 외부 접속 정보
 
 <!-- ACCESS:START -->
-`scripts/make-docs.sh` 를 실행하면 이 절이 배포 결과(퍼블릭 IP, 선택한 검증 방식, 외부 호출 결과)로 채워진다.
-검증 방식은 **(B) `GET http://<퍼블릭 IP>/health` → 200, `OK`** 를 쓴다.
+- 선택한 검증 방식: **(B) `GET http://13.209.14.176/health`** — 200 과 고정 문구 `OK` 를 확인한다. (A) 브라우저 접속 `http://13.209.14.176/` 도 함께 확인했다.
+- 접속 정보: `http://13.209.14.176/`, `http://13.209.14.176/health` (실습 종료 후 인스턴스를 삭제해 현재는 접속되지 않는다)
+- 외부 호출 결과(학습자 PC, logs/02-verify.log): `HTTP/1.1 200 OK` / 본문 `OK`
+
+**(B) /health 응답 OK**
+
+![(B) /health 응답 OK](docs/images/health.png)
+
+**(A) 브라우저 접속 Hello Cloud**
+
+![(A) 브라우저 접속 Hello Cloud](docs/images/browser.png)
 <!-- ACCESS:END -->
+
+## 요구사항별 증빙
+
+| 요구사항 | 확인한 내용 | 화면 (`docs/images/`) | 로그 |
+|---|---|---|---|
+| 네트워크 구성 | VPC, Public Subnet, IGW 연결, `0.0.0.0/0 → IGW` | [02](docs/images/02-deploy-network.png) · [05 VPC 리소스 맵](docs/images/05-console-vpc.png) · [06 라우팅](docs/images/06-console-routetable.png) | `01-deploy.log` |
+| 컴퓨트·웹 서버 | EC2 t3.micro, SSH 접속, Nginx `active`, 내부 curl 200, 아웃바운드 200 | [03 배포 완료](docs/images/03-deploy-done.png) · [04 EC2](docs/images/04-console-ec2.png) · [09 서버 내부](docs/images/09-server-ssh.png) | `02-verify.log` |
+| 보안 그룹 | 인바운드는 80(전체)·22(내 IP/32) 뿐, 8080 차단 | [07 인바운드 규칙](docs/images/07-console-securitygroup.png) | `01-deploy.log`, `02-verify.log` |
+| IAM 최소권한 | 루트가 아닌 `b3-1-lab`, S3·RDS·IAM·타 리전·`m5.large` 거부, `t3.micro` 만 허용 | [01 연결된 정책](docs/images/01-iam-policy.png) · [10 거부/허용](docs/images/10-iam-least-privilege.png) · [22 IAM 콘솔](docs/images/22-iam-user.png) | |
+| 외부 접속 (B, A) | `/health` 200 `OK`, `/` Hello Cloud | [health](docs/images/health.png) · [browser](docs/images/browser.png) | `02-verify.log` |
+| 트러블슈팅 | 80 인바운드 누락 재현과 복구 | [08](docs/images/08-troubleshoot.png) | `04-troubleshoot.log` |
+| 리소스 정리 | EC2·EBS·EIP·IGW·VPC 삭제 | 전 [11](docs/images/11-before-cleanup-list.png) · [12](docs/images/12-console-volume.png) / 실행 [13](docs/images/13-cleanup-run.png) / 후 [14](docs/images/14-after-ec2.png) · [15](docs/images/15-after-volume.png) · [16](docs/images/16-after-eip.png) · [17](docs/images/17-after-igw.png) · [18](docs/images/18-after-vpc.png) / 과금 [19](docs/images/19-billing-bills.png) · [20](docs/images/20-billing-credits.png) · [21 전 리전](docs/images/21-global-view.png) · [23 전수 조회](docs/images/23-cost-sweep.png) · [24 1달러 예산](docs/images/24-budget.png) | `03-cleanup.log` |
+
+`01-deploy.log` 의 보안 그룹 규칙 표에서 첫 열은 아웃바운드 여부(`IsEgress`)다. `True -1 0.0.0.0/0` 행은 AWS 가 기본으로 두는
+**아웃바운드** 전체 허용이며, 인바운드 전체 허용 규칙은 없다.
 
 ## 실행 순서
 
@@ -20,7 +44,7 @@ SSH 로 접속해 보는 것은 **학습자 PC** 다. 보안 그룹이 SSH 를 P
 
 | # | 어디서 | 명령 | 결과 |
 |---|---|---|---|
-| 0 | IAM 관리자 | `bash iam/iam-setup.sh` (한 번만) | 최소권한 사용자 `b3-1-lab`, 콘솔 비밀번호는 IAM 콘솔에서 직접 설정 |
+| 0 | IAM 관리자의 CloudShell | 이 폴더를 zip 으로 올려 푼 뒤 `bash iam/iam-setup.sh` (한 번만) | 최소권한 사용자 `b3-1-lab`, 콘솔 비밀번호는 IAM 콘솔에서 직접 설정 |
 | 1 | PC | `ssh-keygen -t ed25519 -f ~/.ssh/b3-1 -N ""` | 키페어. 개인키는 PC 에만 남는다 |
 | 2 | PC 브라우저 | https://checkip.amazonaws.com | 내 공인 IP (SSH 허용 소스) |
 | 3 | CloudShell | 이 폴더를 zip 으로 업로드(Actions → Upload file) 후 `unzip b3-1.zip && cd b3-1` | |
@@ -92,4 +116,4 @@ b3-1/
 
 - EC2 t3.micro·EBS 8GiB 는 프리 티어 범위다. 퍼블릭 IPv4 주소는 시간당 과금되므로 실습이 끝나면 바로 `cleanup.sh` 를 실행한다.
 - Elastic IP·NAT Gateway·로드 밸런서·RDS 는 만들지 않는다. 정리 확인 단계에서 남아 있지 않은지도 조회한다.
-- 정리 후 Billing 대시보드를 확인하고 체크리스트의 마지막 항목을 직접 체크한다.
+- Billing 확인 결과와 전 리전 리소스 화면은 [정리 체크리스트](docs/cleanup-checklist.md)에 있다(기록 원본 `docs/billing-check.md`). 루트 계정은 IAM 사용자 생성, 결제·권한·잔여 리소스 조회, 예산 설정에만 쓴다.

@@ -12,6 +12,11 @@ F='```'
 
 have() { [ -s "$LOGS/$1" ]; }
 
+# docs/images/ 에 있는 화면만 문서에 넣는다. shot <파일> <설명> [문서에서 본 images 경로]
+shot() {
+    [ -f "$DOCS/images/$1" ] && printf '**%s**\n\n![%s](%s/%s)\n\n' "$2" "$2" "${3:-images}" "$1"
+}
+
 # 로그에서 '## 제목' 으로 시작하는 절 하나를 뽑는다.
 section() {
     awk -v pat="$2" '
@@ -47,6 +52,8 @@ if have 04-troubleshoot.log && grep -q '^RESULT:' "$LOGS/04-troubleshoot.log"; t
 | 조치 내용 | 보안 그룹에 ${F%??}80/tcp <- 0.0.0.0/0${F%??} 인바운드 규칙 추가 |
 | 결과 | ${F%??}$RESULT${F%??} |
 | 재발 방지 | 배포 체크리스트에 "SG 인바운드: 80(0.0.0.0/0), 22(내 IP/32)만" 조회 확인을 넣고, deploy.sh 가 규칙을 표로 출력하게 한다 |
+
+$(shot 08-troubleshoot.png "CloudShell 실행 화면: 200 → 000(재현) → 가설 검증 → 조치 → 200")
 
 ## 1. 증상
 
@@ -100,17 +107,22 @@ fi
 # ─────────────────────────── cleanup-checklist.md ───────────────────────────
 if have 03-cleanup.log && grep -q '^## 7[.] 확인' "$LOGS/03-cleanup.log"; then
     C=$LOGS/03-cleanup.log
-    # 확인 단계의 조회 결과가 비어 있으면 [x]
+    # 확인 단계(7.)의 조회 결과가 비어 있으면 [x]. 종료된 인스턴스는 기록이 잠시 남으므로 terminated 는 완료다.
     check() {
-        local label=$1 pattern=$2 out
-        out=$(awk -v pat="$pattern" '
-            index($0, "$ ") == 1 && index($0, pat) { on = 1; next }
-            on && (index($0, "$ ") == 1 || /^\[DONE\]/ || /^$/) { exit }
+        local label=$1 pattern=$2 raw out
+        raw=$(awk -v pat="$pattern" '
+            /^## 7[.]/ { in7 = 1; next }
+            !in7 { next }
+            index($0, "$ ") == 1 { if (on) exit; if (index($0, pat)) on = 1; next }
+            on && (/^\[DONE\]/ || /^$/) { exit }
             on { print }' "$C")
-        if [ -z "$out" ]; then
-            echo "- [x] $label — 조회 결과 없음"
-        else
+        out=$(printf '%s' "$raw" | grep -v 'terminated$')
+        if [ -n "$out" ]; then
             echo "- [ ] $label — 남아 있음: $(echo "$out" | tr '\n' ' ')"
+        elif [ -n "$raw" ]; then
+            echo "- [x] $label — $(echo "$raw" | tr '\t\n' '  ')"
+        else
+            echo "- [x] $label — 조회 결과 없음"
         fi
     }
     WHEN=$(head -1 "$C" | sed 's/^# b3-1 cleanup  //')
@@ -139,7 +151,33 @@ $(check "Internet Gateway 분리·삭제" "describe-internet-gateways")
 $(check "VPC(서브넷·라우팅 테이블 포함) 삭제" "describe-vpcs")
 $(check "보안 그룹 삭제" "describe-security-groups")
 $(check "키페어 삭제" "describe-key-pairs")
-- [ ] (권장) Billing 대시보드에서 과금 항목 확인 — 콘솔에서 직접 확인 후 체크하고 스크린샷을 ${F%??}docs/images/${F%??} 에 둔다
+$(cat "$DOCS/billing-check.md" 2>/dev/null || echo "- [ ] (권장) Billing 대시보드에서 과금 항목 확인 — 결과를 docs/billing-check.md 에 적는다")
+
+## 화면 증빙
+
+### 삭제 전
+
+$(shot 11-before-cleanup-list.png "Project=b3-1 태그 리소스 목록과 EBS 볼륨(DeleteOnTermination)")
+
+$(shot 12-console-volume.png "EBS 볼륨 8GiB gp3")
+
+### 삭제 실행
+
+$(shot 13-cleanup-run.png "cleanup.sh 실행 화면")
+
+### 삭제 후
+
+남아 있는 VPC(172.31.0.0/16)와 IGW 는 AWS 가 계정마다 만들어 두는 **기본 VPC** 로, 이 과제에서 만든 것이 아니다.
+
+$(shot 14-after-ec2.png "EC2: 인스턴스 종료됨")
+
+$(shot 15-after-volume.png "EBS: 볼륨 없음")
+
+$(shot 16-after-eip.png "Elastic IP: 없음")
+
+$(shot 17-after-igw.png "Internet Gateway: 기본 VPC 의 것만 남음")
+
+$(shot 18-after-vpc.png "VPC: 기본 VPC 만 남음")
 
 ## 정리 로그
 
@@ -162,7 +200,10 @@ if [ -n "$ENV_FILE" ] && grep -q "^PUBLIC_IP=" "$ENV_FILE" && [ -f "$HERE/README
 - 선택한 검증 방식: **(B) ${F%??}GET http://$IP/health${F%??}** — 200 과 고정 문구 ${F%??}OK${F%??} 를 확인한다. (A) 브라우저 접속 ${F%??}http://$IP/${F%??} 도 함께 확인했다.
 - 접속 정보: ${F%??}http://$IP/${F%??}, ${F%??}http://$IP/health${F%??} (실습 종료 후 인스턴스를 삭제해 현재는 접속되지 않는다)
 - 외부 호출 결과(학습자 PC, logs/02-verify.log): ${F%??}${HEALTH:-기록 없음}${F%??} / 본문 ${F%??}${BODY:-기록 없음}${F%??}
-- 스크린샷: ${F%??}docs/images/health.png${F%??}, ${F%??}docs/images/browser.png${F%??}
+
+$(shot health.png "(B) /health 응답 OK" docs/images)
+
+$(shot browser.png "(A) 브라우저 접속 Hello Cloud" docs/images)
 EOF
 )
     PYTHON=$(command -v python3 || command -v python)
