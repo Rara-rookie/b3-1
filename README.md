@@ -12,6 +12,7 @@ AWS CLI 스크립트로 만들고, 외부 접속을 검증한 뒤 트러블슈�
 - 선택한 검증 방식: **(B) `GET http://13.209.14.176/health`** — 200 과 고정 문구 `OK` 를 확인한다. (A) 브라우저 접속 `http://13.209.14.176/` 도 함께 확인했다.
 - 접속 정보: `http://13.209.14.176/`, `http://13.209.14.176/health` (실습 종료 후 인스턴스를 삭제해 현재는 접속되지 않는다)
 - 외부 호출 결과(학습자 PC, logs/02-verify.log): `HTTP/1.1 200 OK` / 본문 `OK`
+- 검증 시각: `2026-12-08 18:24:42 KST` (서버 접속 로그의 UTC 시각과 대조할 수 있다. docs/images/09-server-ssh.png)
 
 **(B) /health 응답 OK**
 
@@ -21,6 +22,9 @@ AWS CLI 스크립트로 만들고, 외부 접속을 검증한 뒤 트러블슈�
 
 ![(A) 브라우저 접속 Hello Cloud](docs/images/browser.png)
 <!-- ACCESS:END -->
+
+**(B) 를 고른 이유**: `/health` 는 본문이 고정(`OK`)이라 스크립트로 자동 판정할 수 있고(`verify.sh`, `deploy.sh` 의 대기 루프),
+페이지 내용이 바뀌어도 검증이 흔들리지 않는다. 사람이 눈으로 보는 (A) 는 `/` 의 Hello Cloud 화면으로 보완했다.
 
 ## 요구사항별 증빙
 
@@ -34,8 +38,45 @@ AWS CLI 스크립트로 만들고, 외부 접속을 검증한 뒤 트러블슈�
 | 트러블슈팅 | 80 인바운드 누락 재현과 복구 | [08](docs/images/08-troubleshoot.png) | `04-troubleshoot.log` |
 | 리소스 정리 | EC2·EBS·EIP·IGW·VPC 삭제 | 전 [11](docs/images/11-before-cleanup-list.png) · [12](docs/images/12-console-volume.png) / 실행 [13](docs/images/13-cleanup-run.png) / 후 [14](docs/images/14-after-ec2.png) · [15](docs/images/15-after-volume.png) · [16](docs/images/16-after-eip.png) · [17](docs/images/17-after-igw.png) · [18](docs/images/18-after-vpc.png) / 과금 [19](docs/images/19-billing-bills.png) · [20](docs/images/20-billing-credits.png) · [21 전 리전](docs/images/21-global-view.png) · [23 전수 조회](docs/images/23-cost-sweep.png) · [24 1달러 예산](docs/images/24-budget.png) | `03-cleanup.log` |
 
+### 실행 로그 발췌
+
+아래는 `logs/` 의 줄을 골라 한 줄로 줄여 옮긴 것이다. 전체 출력은 각 로그 파일에 있다.
+
+**라우팅 테이블** (`logs/01-deploy.log`, `aws ec2 describe-route-tables`)
+
+```text
+||  10.0.0.0/16 |  local                  |  active ||
+||  0.0.0.0/0   |  igw-096753e86a4e8b31c  |  active ||
+```
+
+**SSH 로 접속해 확인한 서버 안쪽** (`logs/02-verify.log`, 2026-12-08 18:24:42 KST)
+
+```text
++ hostname                       -> ip-10-0-1-66
++ systemctl is-active nginx      -> active
+local  GET /health -> 200
+outbound https://aws.amazon.com -> 200
+```
+
+**정리** (`logs/03-cleanup.log`, 2026-12-08 13:00:23 UTC)
+
+```text
+$ aws ec2 terminate-instances --instance-ids i-0465b717dfc28e99b ...   shutting-down   [OK]
+$ aws ec2 wait instance-terminated ...                                 [OK] terminated
+$ aws ec2 delete-security-group --group-id sg-0fd75e71a7f0e32fd        "Return": true
+$ aws ec2 detach-internet-gateway ... / delete-internet-gateway ...    [OK]
+$ aws ec2 delete-vpc --vpc-id vpc-0e3a732090950cdfd                    [OK]
+(확인 단계) 볼륨·Elastic IP·NAT·IGW·VPC·보안 그룹·키페어 조회 결과 모두 비어 있음, 인스턴스는 terminated 만 남음
+```
+
+### 아웃바운드와 보안 그룹 표기
+
 `01-deploy.log` 의 보안 그룹 규칙 표에서 첫 열은 아웃바운드 여부(`IsEgress`)다. `True -1 0.0.0.0/0` 행은 AWS 가 기본으로 두는
 **아웃바운드** 전체 허용이며, 인바운드 전체 허용 규칙은 없다.
+
+아웃바운드가 필요한 이유는 인스턴스가 먼저 바깥으로 요청을 보내기 때문이다. 첫 부팅 때 `apt` 로 Nginx 를 내려받고,
+이후 보안 패치와 외부 API 호출도 같은 경로를 쓴다. 이 경로는 서브넷 라우팅의 `0.0.0.0/0 → IGW` 와 퍼블릭 IP 가 있어야 열린다
+(`verify.sh` 의 `outbound https://aws.amazon.com -> 200`). 보안 그룹은 상태 저장이므로 들어온 요청의 응답은 인바운드 규칙 없이 나간다.
 
 ## 실행 순서
 
@@ -82,6 +123,15 @@ PC 의 `logs/02-verify.log` 와 합쳐야 README 접속 정보에 외부 호출 
 
 모든 리소스에 `Project=b3-1` 태그를 붙인다. `cleanup.sh` 는 기록 파일이 없어도 이 태그로 찾아 지운다.
 
+**이름 규칙**: `Name` 태그는 `b3-1-<역할>` 형식이다(`deploy.sh` 의 `tags()`). 환경을 나눠야 하면 `-dev`, `-prod` 를 뒤에 붙인다.
+
+| 리소스 | Name |
+|---|---|
+| VPC, Internet Gateway | `b3-1-vpc`, `b3-1-igw` |
+| Subnet, Route Table | `b3-1-public-subnet`, `b3-1-public-rt` |
+| Security Group, Key Pair | `b3-1-web-sg`, `b3-1-key` |
+| EC2, 루트 EBS | `b3-1-web`, `b3-1-web-root` |
+
 ## IAM 최소권한
 
 [iam/lab-policy.json](iam/lab-policy.json)
@@ -94,6 +144,37 @@ PC 의 `logs/02-verify.log` 와 합쳐야 README 접속 정보에 외부 호출 
 | CloudShellForCli | `cloudshell:*` | CloudShell 에서 CLI 를 쓰기 위해 |
 
 S3·RDS·IAM 권한은 없고 `AdministratorAccess` 도 붙이지 않는다. `deploy.sh` 는 호출자가 루트 계정이면 시작하지 않는다.
+
+### Security Group 과 IAM 의 차이
+
+둘 다 "허용 목록"이지만 **통제하는 대상이 다르다.** 보안 그룹은 네트워크 패킷을, IAM 은 AWS API 호출을 통제한다.
+
+| | Security Group | IAM |
+|---|---|---|
+| 통제 대상 | 네트워크 트래픽(어떤 출발지가 어느 포트로 인스턴스에 닿는가) | AWS API 호출(누가 어떤 리소스에 어떤 작업을 하는가) |
+| 적용 단위 | 인스턴스의 네트워크 인터페이스 | 사용자·그룹·역할 |
+| 기본값 | 인바운드 전부 거부, 아웃바운드 전부 허용 | 명시적 허용이 없으면 거부 |
+| 규칙 평가 | 허용 규칙만 있다. 거부 규칙은 없다 | 허용과 명시적 거부가 있고, 거부가 우선한다 |
+| 이번 설정 | 80 ← 0.0.0.0/0, 22 ← 내 IP/32 | 서울 리전 EC2/VPC/SG 작업, micro 인스턴스만 |
+| 뚫리면 | 서버에 접속하거나 서비스가 노출된다 | 리소스를 만들고 지우고 과금을 일으킨다 |
+
+두 계층은 **서로를 대신하지 못한다.** 예를 들어 IAM 이 `RunInstances` 를 허용해도 보안 그룹이 22 를 막으면 SSH 는 안 되고,
+보안 그룹을 아무리 열어도 IAM 에 `ec2:AuthorizeSecurityGroupIngress` 가 없으면 규칙 자체를 추가할 수 없다.
+이번 실습에서 두 가지를 같이 확인했다: 8080 은 보안 그룹이 막았고(`02-verify.log`), `m5.large` 는 IAM 이 막았다(`docs/images/10-iam-least-privilege.png`).
+
+### 권한을 점진적으로 넓히는 절차
+
+권한을 처음부터 넓게 주고 줄이지 않고, **좁게 시작해 필요가 확인될 때만 한 단계씩 넓힌다.**
+
+1. **시작**: 조회(`Describe*`) + 과제에 꼭 필요한 작업만. 리전·인스턴스 유형 조건을 건다(`lab-policy.json`).
+2. **실패 확인**: 작업이 `AccessDenied` / `UnauthorizedOperation` 으로 실패하면 오류 메시지의 **거부된 액션 이름**을 확인한다.
+   메시지가 인코딩되어 있으면 `aws sts decode-authorization-message` 로 풀고, 정책 시뮬레이터로 어떤 문장이 막았는지 본다.
+3. **필요성 판단**: 그 액션이 정말 과제에 필요한가를 먼저 따진다. 불필요하면 권한을 넓히지 않고 작업 방법을 바꾼다
+   (예: `m5.large` 거부 → `t3.micro` 로 바꿔 해결).
+4. **증분 부여**: 필요하면 `*` 가 아니라 **그 액션 하나**를 추가하고 `Resource`·`Condition`(리전, 태그, 유형)으로 범위를 묶는다.
+   `AdministratorAccess` 나 `ec2:*` 로 한 번에 풀지 않는다.
+5. **검증과 기록**: 같은 작업을 다시 실행해 통과하는지 확인하고, 정책 버전과 추가 사유를 남긴다.
+6. **회수**: 작업이 끝나면 임시로 넓힌 권한을 되돌린다. 사용하지 않는 권한은 IAM 의 "마지막 액세스" 와 CloudTrail 기록을 근거로 정기 검토해 줄인다.
 
 ## 구성
 
@@ -111,6 +192,45 @@ b3-1/
 ├── logs/                실행 로그(01 deploy, 02 verify, 03 cleanup, 04 troubleshoot)
 └── state/               만든 리소스 ID 기록(resources.env)
 ```
+
+## 확장과 비용 추적
+
+### 현재 구조의 병목
+
+| 병목 | 이유 |
+|---|---|
+| 인스턴스 1대 | 장애나 재시작 때 서비스가 멈춘다(단일 장애점) |
+| 가용 영역 1개 | 2a 에 문제가 생기면 대안이 없다 |
+| 인스턴스의 퍼블릭 IP 로 직접 접속 | 인스턴스를 교체하면 IP 가 바뀐다. 2대로 늘려도 요청을 나눌 곳이 없다 |
+| t3.micro(vCPU 2, 메모리 1GiB, CPU 크레딧 방식) | 크레딧이 떨어지면 CPU 가 제한되어 응답이 느려진다 |
+
+### 확장을 판단하는 지표(CloudWatch)
+
+| 지표 | 확장을 검토하는 기준(예) |
+|---|---|
+| `CPUUtilization` | 5분 평균이 70% 이상으로 계속된다 |
+| `CPUCreditBalance` | 0 에 가까워진다 |
+| 메모리·디스크 사용률(CloudWatch 에이전트) | 80% 이상이다 |
+| Nginx 응답 시간, 5xx 비율 | 응답 시간이 늘고 5xx 가 증가한다 |
+| `StatusCheckFailed` | 반복해서 실패한다 |
+
+### ALB 를 넣을 때 바뀌는 것
+
+- 인스턴스를 **서로 다른 가용 영역 2개**에 두고, ALB 는 서브넷 2개 이상에 배치한다(서브넷 추가가 필요하다).
+- 보안 그룹을 둘로 나눈다. ALB 는 80/443 ← 0.0.0.0/0, 인스턴스는 80 ← **ALB 의 보안 그룹**으로 줄여 인터넷에서 인스턴스에 직접 들어오지 못하게 한다.
+- 이미 만든 `/health` 를 ALB 헬스 체크 경로로 쓴다. 상태를 인스턴스에 저장하지 않아야 어느 인스턴스가 받아도 같은 응답을 준다.
+- 인스턴스 수는 Auto Scaling 그룹이 위 지표로 조절하게 하고, HTTPS 는 ALB 에서 ACM 인증서로 종료한다.
+- 인스턴스를 프라이빗 서브넷으로 옮기면 아웃바운드(apt 등)에 NAT Gateway 가 필요하다. NAT 는 시간당 요금과 데이터 요금이 붙어 가장 먼저 비용을 점검할 항목이다.
+
+### 비용 추적
+
+| 수단 | 내용 |
+|---|---|
+| 예산 알림 | 예산 `monthly-1usd`: 크레딧 차감 전 금액이 0.01 USD 와 1 USD 를 넘거나, 1 USD 를 넘을 것으로 예상되면 메일로 알린다(`docs/images/24-budget.png`) |
+| 차단 여부 | 예산은 알림일 뿐 지출을 막지 않는다. 이 계정은 무료 플랜이라 청구가 없고, 유료 플랜으로 올리지 않는 것이 실질적인 상한이다 |
+| 태그 | 모든 리소스의 `Project=b3-1` 로 비용을 묶어 본다. Cost Explorer 에서 비용 할당 태그로 활성화하면 프로젝트별 비용이 나뉜다 |
+| 정기 점검 | Billing 의 청구서, 크레딧 사용량과 EC2 글로벌 보기로 남은 리소스를 본다(`docs/billing-check.md`) |
+| 예상 밖 비용이 찍혔을 때 | 실행 중 EC2 → 연결 안 된 EBS·스냅샷 → Elastic IP·퍼블릭 IPv4 → NAT Gateway·로드 밸런서 → 데이터 전송 순으로 의심하고, 태그와 리전별 조회로 찾아 지운다 |
 
 ## 비용과 정리
 

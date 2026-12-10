@@ -66,6 +66,20 @@ ${F}
 
 ## 2. 가설과 검증
 
+### 타임라인(logs/04-troubleshoot.log 의 UTC 시각)
+
+${F}text
+$(grep -E '^\[[0-9-]+ [0-9:]+\] GET' "$T")
+${F}
+
+### 가설별 원본 출력 요약
+
+| 가설 | 검증 명령 | 원본 출력의 핵심 | 판정 |
+|---|---|---|---|
+| ① 인스턴스·웹 서버 | ${F%??}aws ec2 describe-instance-status${F%??}, ${F%??}aws ec2 get-console-output${F%??} | $(grep -A1 'describe-instance-status' "$T" | tail -1 | tr '\t' ' ') / nginx 설치와 cloud-init 완료 | $(grep '^HYPOTHESIS1:' "$T" | sed 's/^HYPOTHESIS1: //') |
+| ② 라우팅 | ${F%??}aws ec2 describe-route-tables${F%??} | ${F%??}0.0.0.0/0 igw-... active${F%??} | $(grep '^HYPOTHESIS2:' "$T" | sed 's/^HYPOTHESIS2: //') |
+| ③ 보안 그룹 | ${F%??}aws ec2 describe-security-group-rules${F%??} | ${F%??}tcp 22 22 내 IP/32${F%??} 한 줄뿐 | $(grep '^HYPOTHESIS3:' "$T" | sed 's/^HYPOTHESIS3: //') |
+
 ### 가설 ① 인스턴스 또는 웹 서버 이상
 ${F}text
 $(section 04-troubleshoot.log "2[.]")
@@ -98,6 +112,34 @@ ${F}
 - 보안 그룹은 **상태 저장(stateful)** 이라 인바운드만 열면 응답은 자동 허용된다. 따라서 "들어오는 포트"만 체크리스트로 관리하면 된다.
 - 배포 직후 ${F%??}describe-security-group-rules${F%??} 결과를 기록하고 80·22 두 규칙만 있는지 확인한다.
 - SSH(22) 소스는 항상 ${F%??}내 IP/32${F%??} 로 두고, 임시로 넓혔다면 작업 직후 되돌린다.
+
+### 포트별 허용 기준
+
+| 포트 | 허용 소스 | 기준 |
+|---|---|---|
+| 80/tcp | 0.0.0.0/0 | 서비스를 쓰는 누구나 접속해야 하는 공개 포트다 |
+| 22/tcp | 내 IP/32 | 관리자만 쓰는 관리용 포트다. 공개하면 무차별 대입 공격 대상이 된다 |
+| 그 밖의 포트(8080, 3306 등) | 열지 않는다 | 서비스에 필요하지 않다. DB 같은 내부 포트는 소스를 보안 그룹이나 VPC 대역으로 제한한다 |
+
+### 내 IP 가 바뀌었을 때(동적 IP)
+
+1. 새 공인 IP 를 확인한다(${F%??}curl https://checkip.amazonaws.com${F%??}).
+2. 보안 그룹 22 규칙의 소스를 새 IP/32 로 바꾼다(${F%??}authorize-security-group-ingress${F%??} 로 추가 후 이전 규칙을 ${F%??}revoke-security-group-ingress${F%??} 로 삭제). ${F%??}0.0.0.0/0${F%??} 으로 넓히지 않는다.
+3. 고정 IP 가 없는 환경이면 VPN 으로 출구 IP 를 고정하거나, SSM Session Manager 로 22 포트 자체를 닫는 방식을 쓴다.
+
+## 6. 네트워크 수준 점검 순서
+
+서비스가 응답하지 않을 때 위쪽(경로)부터 아래쪽(프로세스) 순으로 좁힌다.
+
+${F}text
+nc -vz <퍼블릭 IP> 80                  # TCP 연결: timeout 이면 경로·보안 그룹, refused 이면 서버 포트
+curl -v -m 8 http://<퍼블릭 IP>/health  # TCP 연결, 요청, 응답 단계 중 어디서 멈추는지 본다
+traceroute -T -p 80 <퍼블릭 IP>        # TCP 80 경로 확인(ICMP 는 보안 그룹에서 허용하지 않는다)
+ss -ltn | grep ':80 '                  # (인스턴스 안에서) Nginx 가 80 을 리슨하는지
+sudo tail -n 20 /var/log/nginx/error.log
+${F}
+
+보안 그룹에 ICMP 를 열지 않았으므로 ${F%??}ping${F%??} 은 응답이 없는 것이 정상이다. 이것을 장애로 오해하지 않는다.
 EOF
     echo "[DONE] docs/troubleshooting.md"
 else
@@ -196,10 +238,12 @@ if [ -n "$ENV_FILE" ] && grep -q "^PUBLIC_IP=" "$ENV_FILE" && [ -f "$HERE/README
     IP=$(grep '^PUBLIC_IP=' "$ENV_FILE" | cut -d= -f2)
     HEALTH=$(grep -A3 'curl -si http://.*/health' "$LOGS/02-verify.log" 2>/dev/null | grep -m1 'HTTP/' | tr -d '\r')
     BODY=$(grep -A8 'curl -si http://.*/health' "$LOGS/02-verify.log" 2>/dev/null | grep -m1 '^OK' | tr -d '\r')
+    VERIFY_AT=$(head -1 "$LOGS/02-verify.log" 2>/dev/null | sed -E 's/^# b3-1 verify +//; s/ +from .*//' | tr -d '\r')
     BLOCK=$(cat <<EOF
 - 선택한 검증 방식: **(B) ${F%??}GET http://$IP/health${F%??}** — 200 과 고정 문구 ${F%??}OK${F%??} 를 확인한다. (A) 브라우저 접속 ${F%??}http://$IP/${F%??} 도 함께 확인했다.
 - 접속 정보: ${F%??}http://$IP/${F%??}, ${F%??}http://$IP/health${F%??} (실습 종료 후 인스턴스를 삭제해 현재는 접속되지 않는다)
 - 외부 호출 결과(학습자 PC, logs/02-verify.log): ${F%??}${HEALTH:-기록 없음}${F%??} / 본문 ${F%??}${BODY:-기록 없음}${F%??}
+- 검증 시각: ${F%??}${VERIFY_AT:-기록 없음}${F%??} (서버 접속 로그의 UTC 시각과 대조할 수 있다. docs/images/09-server-ssh.png)
 
 $(shot health.png "(B) /health 응답 OK" docs/images)
 
